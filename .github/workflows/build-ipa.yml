@@ -20,9 +20,10 @@ jobs:
         run: |
           xcodebuild \
             -project Night60.xcodeproj \
-            -target Night60 \
+            -scheme Night60 \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
