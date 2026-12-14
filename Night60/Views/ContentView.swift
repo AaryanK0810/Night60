@@ -18,6 +18,14 @@ struct ContentView: View {
         camera.captureState != .idle
     }
 
+    private var isMacroMode: Bool {
+        camera.settings.mode == .macro
+    }
+
+    private var usesLongExposure: Bool {
+        camera.settings.usesLongExposure
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -72,80 +80,109 @@ struct ContentView: View {
     // MARK: - Top HUD
 
     private var topHUD: some View {
-        HStack(spacing: 10) {
-            // Night Mode duration pill
+        HStack(spacing: 8) {
+            // Mode / duration pill
             HStack(spacing: 5) {
                 Image(systemName: camera.settings.mode.systemImage)
                     .font(.system(size: 13, weight: .semibold))
-                Text("\(Int(camera.settings.durationSeconds))s")
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                if camera.settings.durationSeconds > 30 {
-                    Text("EXT")
-                        .font(.system(size: 9, weight: .heavy))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(Color.black.opacity(0.25))
-                        .clipShape(Capsule())
+                if usesLongExposure {
+                    Text("\(Int(camera.settings.durationSeconds))s")
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                    if camera.settings.durationSeconds > 30 {
+                        Text("EXT")
+                            .font(.system(size: 9, weight: .heavy))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.black.opacity(0.25))
+                            .clipShape(Capsule())
+                    }
+                } else {
+                    Text("Macro")
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
                 }
             }
             .foregroundStyle(.black)
             .padding(.horizontal, 11)
             .padding(.vertical, 6)
-            .background(accentAmber)
+            .background(usesLongExposure ? accentAmber : Color.white)
             .clipShape(Capsule())
 
-            // Stability indicator
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(stability.isSteady ? Color.green : Color.orange)
-                    .frame(width: 7, height: 7)
-                Text(stability.isSteady ? "Steady" : "Use Tripod")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.9))
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color.white.opacity(0.12))
-            .clipShape(Capsule())
-
-            Spacer()
-
-            // Self-timer quick toggle
-            Button {
-                let all = SelfTimerOption.allCases
-                if let idx = all.firstIndex(of: camera.settings.selfTimer) {
-                    camera.settings.selfTimer = all[(idx + 1) % all.count]
+            // Stability indicator (long-exposure modes) or Macro Light torch button
+            if usesLongExposure {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(stability.isSteady ? Color.green : Color.orange)
+                        .frame(width: 7, height: 7)
+                    Text(stability.isSteady ? "Steady" : "Use Tripod")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.9))
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "timer")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text(camera.settings.selfTimer.label)
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                .foregroundStyle(camera.settings.selfTimer == .off ? .white.opacity(0.75) : accentAmber)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(Color.white.opacity(0.12))
                 .clipShape(Capsule())
             }
-            .disabled(isBusy)
 
-            // Pro controls toggle
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    showProDrawer.toggle()
+            Spacer()
+
+            // Soft LED fill light toggle in Macro mode
+            if isMacroMode {
+                Button {
+                    camera.toggleMacroTorch()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: camera.settings.macroTorchEnabled ? "flashlight.on.fill" : "flashlight.off.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(camera.settings.macroTorchEnabled ? "On" : "Light")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(camera.settings.macroTorchEnabled ? .black : .white.opacity(0.85))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(camera.settings.macroTorchEnabled ? accentAmber : Color.white.opacity(0.12))
+                    .clipShape(Capsule())
                 }
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(showProDrawer ? accentAmber : .white)
-                    .frame(width: 34, height: 32)
-                    .background(Color.white.opacity(0.12))
-                    .clipShape(Circle())
+                .disabled(isBusy)
             }
-            .disabled(isBusy)
+
+            // Self-timer quick toggle (for long-exposure modes)
+            if usesLongExposure {
+                Button {
+                    let all = SelfTimerOption.allCases
+                    if let idx = all.firstIndex(of: camera.settings.selfTimer) {
+                        camera.settings.selfTimer = all[(idx + 1) % all.count]
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "timer")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(camera.settings.selfTimer.label)
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(camera.settings.selfTimer == .off ? .white.opacity(0.75) : accentAmber)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.12))
+                    .clipShape(Capsule())
+                }
+                .disabled(isBusy)
+
+                // Pro controls toggle
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showProDrawer.toggle()
+                    }
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(showProDrawer ? accentAmber : .white)
+                        .frame(width: 34, height: 32)
+                        .background(Color.white.opacity(0.12))
+                        .clipShape(Circle())
+                }
+                .disabled(isBusy)
+            }
         }
     }
 
@@ -157,7 +194,7 @@ struct ContentView: View {
                 camera.focus(at: devicePoint, viewPoint: viewPoint)
             }
 
-            // Live stacked image preview during capture
+            // Live stacked image preview during long-exposure capture
             if let liveImage = camera.livePreviewImage, isCapturing {
                 Image(uiImage: liveImage)
                     .resizable()
@@ -165,7 +202,13 @@ struct ContentView: View {
                     .transition(.opacity)
             }
 
-            // Tap-to-focus reticle
+            // Brief flash feedback for instant non-night Macro snap
+            Color.white
+                .opacity(camera.shutterFlashActive ? 0.65 : 0.0)
+                .animation(.easeOut(duration: 0.14), value: camera.shutterFlashActive)
+                .allowsHitTesting(false)
+
+            // Tap-to-focus / exposure reticle
             if let focusPoint = camera.focusPointOfInterest, !isBusy {
                 RoundedRectangle(cornerRadius: 4)
                     .stroke(accentAmber, lineWidth: 1.5)
@@ -219,8 +262,8 @@ struct ContentView: View {
                 }
             }
 
-            // Processing overlay
-            if case .processing = camera.captureState {
+            // Processing overlay (only for multi-frame night stacking)
+            if case .processing = camera.captureState, usesLongExposure {
                 VStack(spacing: 10) {
                     ProgressView()
                         .tint(accentAmber)
@@ -234,7 +277,7 @@ struct ContentView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
 
-            // Status toast banner
+            // Status toast banner or Macro distance guide
             if let banner = camera.statusBanner {
                 VStack {
                     Text(banner)
@@ -248,38 +291,73 @@ struct ContentView: View {
                     Spacer()
                 }
                 .transition(.move(edge: .top).combined(with: .opacity))
+            } else if isMacroMode && !isBusy {
+                VStack {
+                    Text("Hold ~10–12 cm away • Move slightly to sharpen")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.55))
+                        .clipShape(Capsule())
+                        .padding(.top, 12)
+                    Spacer()
+                }
             }
 
-            // Lens selector overlay at bottom of viewfinder when idle
+            // Bottom viewfinder overlay: Macro Zoom pills (1x/2x/3x) or Lens pills (0.5x/1x)
             if !isBusy {
                 VStack {
                     Spacer()
-                    HStack(spacing: 8) {
-                        ForEach(CameraLens.allCases) { lens in
-                            Button {
-                                camera.switchLens(to: lens)
-                            } label: {
-                                Text(lens.rawValue)
-                                    .font(.system(size: 12, weight: .bold, design: .rounded))
-                                    .foregroundStyle(camera.settings.lens == lens ? accentAmber : .white)
-                                    .frame(width: 38, height: 30)
-                                    .background(
-                                        camera.settings.lens == lens
-                                        ? Color.black.opacity(0.75)
-                                        : Color.black.opacity(0.4)
-                                    )
-                                    .overlay(
-                                        Capsule()
-                                            .stroke(
-                                                camera.settings.lens == lens ? accentAmber : Color.white.opacity(0.25),
-                                                lineWidth: 1
-                                            )
-                                    )
-                                    .clipShape(Capsule())
+                    if isMacroMode {
+                        HStack(spacing: 8) {
+                            ForEach(CaptureSettings.macroZoomPresets, id: \.self) { zoom in
+                                let active = abs(camera.settings.macroZoom - zoom) < 0.05
+                                Button {
+                                    camera.setMacroZoom(zoom)
+                                } label: {
+                                    Text("\(Int(zoom))x")
+                                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                                        .foregroundStyle(active ? accentAmber : .white)
+                                        .frame(width: 40, height: 30)
+                                        .background(active ? Color.black.opacity(0.78) : Color.black.opacity(0.42))
+                                        .overlay(
+                                            Capsule()
+                                                .stroke(active ? accentAmber : Color.white.opacity(0.25), lineWidth: 1)
+                                        )
+                                        .clipShape(Capsule())
+                                }
                             }
                         }
+                        .padding(.bottom, 12)
+                    } else {
+                        HStack(spacing: 8) {
+                            ForEach(CameraLens.allCases) { lens in
+                                Button {
+                                    camera.switchLens(to: lens)
+                                } label: {
+                                    Text(lens.rawValue)
+                                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                                        .foregroundStyle(camera.settings.lens == lens ? accentAmber : .white)
+                                        .frame(width: 38, height: 30)
+                                        .background(
+                                            camera.settings.lens == lens
+                                            ? Color.black.opacity(0.75)
+                                            : Color.black.opacity(0.4)
+                                        )
+                                        .overlay(
+                                            Capsule()
+                                                .stroke(
+                                                    camera.settings.lens == lens ? accentAmber : Color.white.opacity(0.25),
+                                                    lineWidth: 1
+                                                )
+                                        )
+                                        .clipShape(Capsule())
+                                }
+                            }
+                        }
+                        .padding(.bottom, 12)
                     }
-                    .padding(.bottom, 12)
                 }
             }
         }
@@ -288,95 +366,53 @@ struct ContentView: View {
     // MARK: - Bottom Controls
 
     private var bottomControlPanel: some View {
-        VStack(spacing: 12) {
-            if showProDrawer && !isBusy {
+        VStack(spacing: 10) {
+            if showProDrawer && usesLongExposure && !isBusy {
                 proControlsDrawer
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
-            // Mode switcher
-            HStack(spacing: 8) {
+            // Mode switcher: Night | Light Trails | Macro
+            HStack(spacing: 6) {
                 ForEach(CaptureMode.allCases) { mode in
+                    let active = camera.settings.mode == mode
+                    let activeColor = (mode == .macro && !camera.settings.macroNightStack) ? Color.white : accentAmber
                     Button {
-                        camera.settings.mode = mode
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            camera.selectMode(mode)
+                        }
                     } label: {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 4) {
                             Image(systemName: mode.systemImage)
                                 .font(.system(size: 12))
                             Text(mode.rawValue)
                                 .font(.system(size: 13, weight: .semibold))
                         }
-                        .foregroundStyle(camera.settings.mode == mode ? .black : .white.opacity(0.8))
-                        .padding(.horizontal, 14)
+                        .foregroundStyle(active ? .black : .white.opacity(0.82))
+                        .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(camera.settings.mode == mode ? accentAmber : Color.white.opacity(0.1))
+                        .background(active ? activeColor : Color.white.opacity(0.1))
                         .clipShape(Capsule())
                     }
                     .disabled(isBusy)
                 }
             }
 
-            // Exposure duration slider (1s to 60s) + quick presets
-            VStack(spacing: 8) {
-                HStack {
-                    Text("Exposure")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.7))
-
-                    Spacer()
-
-                    HStack(spacing: 6) {
-                        ForEach(CaptureSettings.quickPresets, id: \.self) { preset in
-                            Button {
-                                camera.settings.durationSeconds = preset
-                            } label: {
-                                Text("\(Int(preset))s")
-                                    .font(.system(size: 11, weight: .bold, design: .rounded))
-                                    .foregroundStyle(
-                                        Int(camera.settings.durationSeconds) == Int(preset) ? .black : .white.opacity(0.85)
-                                    )
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(
-                                        Int(camera.settings.durationSeconds) == Int(preset)
-                                        ? accentAmber
-                                        : Color.white.opacity(0.12)
-                                    )
-                                    .clipShape(Capsule())
-                            }
-                            .disabled(isBusy)
-                        }
-                    }
-                }
-
-                HStack(spacing: 10) {
-                    Text("1s")
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.55))
-
-                    Slider(
-                        value: $camera.settings.durationSeconds,
-                        in: CaptureSettings.minDuration...CaptureSettings.maxDuration,
-                        step: 1.0
-                    )
-                    .tint(accentAmber)
-                    .disabled(isBusy)
-
-                    Text("60s")
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .foregroundStyle(accentAmber)
-                }
+            // Macro control card (Standard vs Night Stack + Fine Focus slider)
+            if isMacroMode {
+                macroControlCard
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(Color.white.opacity(0.07))
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+            // Exposure duration slider (1s to 60s) when using Night, Light Trails, or Night Macro
+            if usesLongExposure {
+                exposureDurationCard
+            }
 
             // Shutter Row
             HStack {
                 // Left slot: Cancel button during capture, or Last Photo thumbnail
                 Group {
-                    if isBusy {
+                    if isBusy && usesLongExposure {
                         Button {
                             camera.cancelCapture()
                         } label: {
@@ -418,19 +454,163 @@ struct ContentView: View {
 
                 Spacer()
 
-                // Right slot: Frame shutter readout
+                // Right slot: Macro zoom or Per-frame shutter readout
                 VStack(spacing: 2) {
-                    Text(camera.activePerFrameDurationText)
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-                    Text("per frame")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.55))
+                    if !usesLongExposure {
+                        Text("\(Int(camera.settings.macroZoom))x")
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                        Text("instant")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.white.opacity(0.55))
+                    } else {
+                        Text(camera.activePerFrameDurationText)
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                        Text("per frame")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
                 }
                 .frame(width: 56)
             }
             .padding(.top, 2)
         }
+    }
+
+    // MARK: - Macro Controls Card
+
+    private var macroControlCard: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text("Macro Type")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.7))
+
+                Spacer()
+
+                HStack(spacing: 6) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            camera.settings.macroNightStack = false
+                            showProDrawer = false
+                        }
+                    } label: {
+                        Text("Standard")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(!camera.settings.macroNightStack ? .black : .white.opacity(0.85))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(!camera.settings.macroNightStack ? Color.white : Color.white.opacity(0.12))
+                            .clipShape(Capsule())
+                    }
+                    .disabled(isBusy)
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            camera.settings.macroNightStack = true
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "moon.fill")
+                                .font(.system(size: 9))
+                            Text("Night Stack")
+                                .font(.system(size: 11, weight: .bold))
+                        }
+                        .foregroundStyle(camera.settings.macroNightStack ? .black : .white.opacity(0.85))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(camera.settings.macroNightStack ? accentAmber : Color.white.opacity(0.12))
+                        .clipShape(Capsule())
+                    }
+                    .disabled(isBusy)
+                }
+            }
+
+            HStack(spacing: 10) {
+                Text("Closest")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(usesLongExposure ? accentAmber : .white)
+
+                Slider(
+                    value: Binding(
+                        get: { camera.settings.macroFocusPosition },
+                        set: { camera.setMacroFocusPosition($0) }
+                    ),
+                    in: 0.0...0.35,
+                    step: 0.01
+                )
+                .tint(usesLongExposure ? accentAmber : .white)
+                .disabled(isBusy)
+
+                Text("Near")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color.white.opacity(0.07))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    // MARK: - Exposure Duration Card
+
+    private var exposureDurationCard: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text("Exposure")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.7))
+
+                Spacer()
+
+                HStack(spacing: 6) {
+                    ForEach(CaptureSettings.quickPresets, id: \.self) { preset in
+                        Button {
+                            camera.settings.durationSeconds = preset
+                        } label: {
+                            Text("\(Int(preset))s")
+                                .font(.system(size: 11, weight: .bold, design: .rounded))
+                                .foregroundStyle(
+                                    Int(camera.settings.durationSeconds) == Int(preset) ? .black : .white.opacity(0.85)
+                                )
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Int(camera.settings.durationSeconds) == Int(preset)
+                                    ? accentAmber
+                                    : Color.white.opacity(0.12)
+                                )
+                                .clipShape(Capsule())
+                        }
+                        .disabled(isBusy)
+                    }
+                }
+            }
+
+            HStack(spacing: 10) {
+                Text("1s")
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.55))
+
+                Slider(
+                    value: $camera.settings.durationSeconds,
+                    in: CaptureSettings.minDuration...CaptureSettings.maxDuration,
+                    step: 1.0
+                )
+                .tint(accentAmber)
+                .disabled(isBusy)
+
+                Text("60s")
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .foregroundStyle(accentAmber)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color.white.opacity(0.07))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     // MARK: - Pro Controls Drawer
@@ -523,7 +703,7 @@ struct ContentView: View {
                         .frame(width: 28, height: 28)
                 } else {
                     Circle()
-                        .fill(accentAmber)
+                        .fill(usesLongExposure ? accentAmber : Color.white)
                         .frame(width: 62, height: 62)
                 }
             }
@@ -543,7 +723,7 @@ struct ContentView: View {
                 .font(.title2.bold())
                 .foregroundStyle(.white)
 
-            Text("Night60 needs access to your iPhone 13 camera to capture long-exposure night photos up to 60 seconds.")
+            Text("Night60 needs access to your iPhone 13 camera to capture long-exposure night and macro photos.")
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.75))
                 .multilineTextAlignment(.center)

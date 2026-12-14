@@ -18,7 +18,7 @@ enum CaptureState: Equatable {
 }
 
 /// Manages the iPhone 13 AVFoundation capture session, custom long-exposure shutter/ISO control,
-/// Metal GPU frame stacking, and saving the final stacked image to Photos.
+/// Metal GPU frame stacking, instant non-night Macro photo capture, and Photos saving.
 final class CameraManager: NSObject, ObservableObject {
     // MARK: - Published UI State
     @Published var permissionState: CameraPermissionState = .unknown
@@ -31,6 +31,7 @@ final class CameraManager: NSObject, ObservableObject {
     @Published var sensorMinISO: Float = 34
     @Published var sensorMaxISO: Float = 3072
     @Published var activePerFrameDurationText: String = "1.0s"
+    @Published var shutterFlashActive: Bool = false
 
     // MARK: - AVFoundation
     let session = AVCaptureSession()
@@ -38,6 +39,7 @@ final class CameraManager: NSObject, ObservableObject {
     private let videoQueue = DispatchQueue(label: "com.night60.videoQueue", qos: .userInitiated)
     private var videoInput: AVCaptureDeviceInput?
     private let videoOutput = AVCaptureVideoDataOutput()
+    private let photoOutput = AVCapturePhotoOutput()
     private var currentDevice: AVCaptureDevice?
 
     // MARK: - Stacking & Capture Tracking (accessed on videoQueue)
@@ -99,7 +101,11 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    private func configureSession(lens: CameraLens) {
+    private func configureSession(lens: CameraLens, applyMacroAfter: Bool = false) {
+        let macroZoom = settings.macroZoom
+        let macroFocus = settings.macroFocusPosition
+        let macroTorch = settings.macroTorchEnabled
+
         sessionQueue.async { [weak self] in
             guard let self else { return }
             self.session.beginConfiguration()
@@ -147,10 +153,25 @@ final class CameraManager: NSObject, ObservableObject {
                 }
             }
 
+            if !self.session.outputs.contains(self.photoOutput) {
+                if self.session.canAddOutput(self.photoOutput) {
+                    self.session.addOutput(self.photoOutput)
+                }
+            }
+
             self.session.commitConfiguration()
 
             if !self.session.isRunning {
                 self.session.startRunning()
+            }
+
+            if applyMacroAfter {
+                self.applyMacroHardwareLocked(
+                    device: device,
+                    zoom: macroZoom,
+                    focusPosition: macroFocus,
+                    torchEnabled: macroTorch
+                )
             }
         }
     }
@@ -174,31 +195,191 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - Mode, Lens & Macro Controls
+
+    func selectMode(_ mode: CaptureMode) {
+        guard captureState == .idle, settings.mode != mode else { return }
+        settings.mode = mode
+
+        if mode == .macro {
+            // Non-Pro iPhone 13's 0.5x lens is fixed-focus, so Macro always uses the 1x Wide lens
+            if settings.lens != .wide {
+                settings.lens = .wide
+                configureSession(lens: .wide, applyMacroAfter: true)
+            } else {
+                let zoom = settings.macroZoom
+                let focus = settings.macroFocusPosition
+                let torch = settings.macroTorchEnabled
+                sessionQueue.async { [weak self] in
+                    guard let self, let device = self.currentDevice else { return }
+                    self.applyMacroHardwareLocked(
+                        device: device,
+                        zoom: zoom,
+                        focusPosition: focus,
+                        torchEnabled: torch
+                    )
+                }
+            }
+        } else {
+            settings.macroTorchEnabled = false
+            sessionQueue.async { [weak self] in
+                guard let self, let device = self.currentDevice else { return }
+                self.clearMacroHardwareLocked(device: device)
+            }
+        }
+    }
+
     func switchLens(to lens: CameraLens) {
-        guard captureState == .idle, settings.lens != lens else { return }
+        guard captureState == .idle, settings.mode != .macro, settings.lens != lens else { return }
         settings.lens = lens
         configureSession(lens: lens)
     }
 
-    func startSession() {
+    func setMacroZoom(_ zoom: CGFloat) {
+        guard captureState == .idle else { return }
+        settings.macroZoom = zoom
         sessionQueue.async { [weak self] in
-            guard let self, self.permissionState == .authorized, !self.session.isRunning else { return }
-            self.session.startRunning()
+            guard let device = self?.currentDevice else { return }
+            do {
+                try device.lockForConfiguration()
+                let maxZoom = min(device.activeFormat.videoMaxZoomFactor, 5.0)
+                device.videoZoomFactor = min(max(zoom, 1.0), maxZoom)
+                device.unlockForConfiguration()
+            } catch {
+                print("Macro zoom error: \(error)")
+            }
+        }
+    }
+
+    func setMacroFocusPosition(_ position: Float) {
+        guard captureState == .idle else { return }
+        let clamped = min(max(position, 0.0), 0.35)
+        settings.macroFocusPosition = clamped
+        sessionQueue.async { [weak self] in
+            guard let device = self?.currentDevice else { return }
+            do {
+                try device.lockForConfiguration()
+                if device.isLockingFocusWithCustomLensPositionSupported {
+                    device.setFocusModeLocked(lensPosition: clamped, completionHandler: nil)
+                }
+                device.unlockForConfiguration()
+            } catch {
+                print("Macro focus error: \(error)")
+            }
+        }
+    }
+
+    func toggleMacroTorch() {
+        guard settings.mode == .macro else { return }
+        settings.macroTorchEnabled.toggle()
+        let enabled = settings.macroTorchEnabled
+        sessionQueue.async { [weak self] in
+            guard let device = self?.currentDevice, device.hasTorch else { return }
+            do {
+                try device.lockForConfiguration()
+                if enabled && device.isTorchModeSupported(.on) {
+                    try device.setTorchModeOn(level: 0.35)
+                } else {
+                    device.torchMode = .off
+                }
+                device.unlockForConfiguration()
+            } catch {
+                print("Macro torch error: \(error)")
+            }
+        }
+    }
+
+    private func applyMacroHardwareLocked(
+        device: AVCaptureDevice,
+        zoom: CGFloat,
+        focusPosition: Float,
+        torchEnabled: Bool
+    ) {
+        do {
+            try device.lockForConfiguration()
+            let maxZoom = min(device.activeFormat.videoMaxZoomFactor, 5.0)
+            device.videoZoomFactor = min(max(zoom, 1.0), maxZoom)
+            if device.isLockingFocusWithCustomLensPositionSupported {
+                device.setFocusModeLocked(lensPosition: min(max(focusPosition, 0.0), 0.35), completionHandler: nil)
+            }
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
+            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                device.whiteBalanceMode = .continuousAutoWhiteBalance
+            }
+            if device.hasTorch {
+                if torchEnabled && device.isTorchModeSupported(.on) {
+                    try device.setTorchModeOn(level: 0.35)
+                } else {
+                    device.torchMode = .off
+                }
+            }
+            device.unlockForConfiguration()
+        } catch {
+            print("Failed to apply macro settings: \(error)")
+        }
+    }
+
+    private func clearMacroHardwareLocked(device: AVCaptureDevice) {
+        do {
+            try device.lockForConfiguration()
+            device.videoZoomFactor = 1.0
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            }
+            if device.hasTorch && device.torchMode != .off {
+                device.torchMode = .off
+            }
+            device.unlockForConfiguration()
+        } catch {
+            print("Failed to reset macro settings: \(error)")
+        }
+    }
+
+    func startSession() {
+        let isMacro = settings.mode == .macro
+        let zoom = settings.macroZoom
+        let focus = settings.macroFocusPosition
+        let torch = settings.macroTorchEnabled
+
+        sessionQueue.async { [weak self] in
+            guard let self, self.permissionState == .authorized else { return }
+            if !self.session.isRunning {
+                self.session.startRunning()
+            }
+            if isMacro, let device = self.currentDevice {
+                self.applyMacroHardwareLocked(
+                    device: device,
+                    zoom: zoom,
+                    focusPosition: focus,
+                    torchEnabled: torch
+                )
+            }
         }
     }
 
     func stopSession() {
         cancelCapture()
         sessionQueue.async { [weak self] in
-            guard let self, self.session.isRunning else { return }
-            self.session.stopRunning()
+            guard let self else { return }
+            if let device = self.currentDevice, device.hasTorch, device.torchMode != .off {
+                try? device.lockForConfiguration()
+                device.torchMode = .off
+                device.unlockForConfiguration()
+            }
+            if self.session.isRunning {
+                self.session.stopRunning()
+            }
         }
     }
 
-    // MARK: - Tap to Focus
+    // MARK: - Tap to Focus / Meter
 
     func focus(at devicePoint: CGPoint, viewPoint: CGPoint) {
         guard captureState == .idle else { return }
+        let isMacro = settings.mode == .macro
+
         DispatchQueue.main.async {
             self.focusPointOfInterest = viewPoint
         }
@@ -207,7 +388,8 @@ final class CameraManager: NSObject, ObservableObject {
             guard let device = self?.currentDevice else { return }
             do {
                 try device.lockForConfiguration()
-                if device.isFocusPointOfInterestSupported && device.isFocusModeSupported(.autoFocus) {
+                // In Macro mode, preserve locked near-focus and only update exposure metering
+                if !isMacro && device.isFocusPointOfInterestSupported && device.isFocusModeSupported(.autoFocus) {
                     device.focusPointOfInterest = devicePoint
                     device.focusMode = .autoFocus
                 }
@@ -217,7 +399,7 @@ final class CameraManager: NSObject, ObservableObject {
                 }
                 device.unlockForConfiguration()
             } catch {
-                print("Focus error: \(error)")
+                print("Focus/metering error: \(error)")
             }
         }
 
@@ -245,6 +427,12 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     private func startCaptureFlow() {
+        // Non-night Macro snaps an instant full-ISP photo immediately with locked close-up focus
+        if !settings.usesLongExposure {
+            captureInstantMacroPhoto()
+            return
+        }
+
         guard stacker != nil else {
             showBanner("Metal GPU is unavailable on this device.")
             return
@@ -255,6 +443,29 @@ final class CameraManager: NSObject, ObservableObject {
             beginCountdown(seconds: timerSeconds)
         } else {
             beginExposure()
+        }
+    }
+
+    private func captureInstantMacroPhoto() {
+        captureState = .processing
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+
+        // Brief shutter flash feedback
+        shutterFlashActive = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            self?.shutterFlashActive = false
+        }
+
+        let videoOrientation = avVideoOrientation(for: lastKnownDeviceOrientation)
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            if let connection = self.photoOutput.connection(with: .video),
+               connection.isVideoOrientationSupported {
+                connection.videoOrientation = videoOrientation
+            }
+            let photoSettings = AVCapturePhotoSettings()
+            photoSettings.flashMode = .off
+            self.photoOutput.capturePhoto(with: photoSettings, delegate: self)
         }
     }
 
@@ -369,7 +580,7 @@ final class CameraManager: NSObject, ObservableObject {
                 if let finalImage {
                     self.lastCapturedImage = finalImage
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    self.saveToPhotos(finalImage, frames: totalFrames)
+                    self.saveToPhotos(finalImage, message: "Saved to Photos (\(totalFrames) frames stacked)")
                 } else {
                     self.showBanner("No frames captured. Try a longer exposure.")
                 }
@@ -386,7 +597,12 @@ final class CameraManager: NSObject, ObservableObject {
                 try device.lockForConfiguration()
 
                 // Lock focus & white balance so neither drifts during a 30–60s capture
-                if device.isFocusModeSupported(.locked) {
+                if settings.mode == .macro && device.isLockingFocusWithCustomLensPositionSupported {
+                    device.setFocusModeLocked(
+                        lensPosition: min(max(settings.macroFocusPosition, 0.0), 0.35),
+                        completionHandler: nil
+                    )
+                } else if device.isFocusModeSupported(.locked) {
                     device.focusMode = .locked
                 }
                 if device.isWhiteBalanceModeSupported(.locked) {
@@ -428,6 +644,9 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     private func restoreAutoExposure() {
+        let keepMacroFocus = (settings.mode == .macro)
+        let macroFocusPos = settings.macroFocusPosition
+
         sessionQueue.async { [weak self] in
             guard let device = self?.currentDevice else { return }
             do {
@@ -435,7 +654,12 @@ final class CameraManager: NSObject, ObservableObject {
                 if device.isExposureModeSupported(.continuousAutoExposure) {
                     device.exposureMode = .continuousAutoExposure
                 }
-                if device.isFocusModeSupported(.continuousAutoFocus) {
+                if keepMacroFocus && device.isLockingFocusWithCustomLensPositionSupported {
+                    device.setFocusModeLocked(
+                        lensPosition: min(max(macroFocusPos, 0.0), 0.35),
+                        completionHandler: nil
+                    )
+                } else if device.isFocusModeSupported(.continuousAutoFocus) {
                     device.focusMode = .continuousAutoFocus
                 }
                 if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
@@ -450,7 +674,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     // MARK: - Photos Library Saving
 
-    private func saveToPhotos(_ image: UIImage, frames: Int) {
+    private func saveToPhotos(_ image: UIImage, message: String) {
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
             guard status == .authorized || status == .limited else {
                 self?.showBanner("Photo captured! Allow Photos access in Settings to auto-save.")
@@ -467,7 +691,7 @@ final class CameraManager: NSObject, ObservableObject {
                 request.addResource(with: .photo, data: jpegData, options: nil)
             }) { success, error in
                 if success {
-                    self?.showBanner("Saved to Photos (\(frames) frames stacked)")
+                    self?.showBanner(message)
                 } else {
                     self?.showBanner("Save failed: \(error?.localizedDescription ?? "Unknown error")")
                 }
@@ -496,6 +720,53 @@ final class CameraManager: NSObject, ObservableObject {
             return .left
         default:
             return .right
+        }
+    }
+
+    private func avVideoOrientation(for deviceOrientation: UIDeviceOrientation) -> AVCaptureVideoOrientation {
+        switch deviceOrientation {
+        case .landscapeLeft:
+            return .landscapeRight
+        case .landscapeRight:
+            return .landscapeLeft
+        case .portraitUpsideDown:
+            return .portraitUpsideDown
+        default:
+            return .portrait
+        }
+    }
+}
+
+// MARK: - AVCapturePhotoCaptureDelegate (Instant Non-Night Macro)
+
+extension CameraManager: AVCapturePhotoCaptureDelegate {
+    func photoOutput(
+        _ output: AVCapturePhotoOutput,
+        didFinishProcessingPhoto photo: AVCapturePhoto,
+        error: Error?
+    ) {
+        if let error {
+            DispatchQueue.main.async {
+                self.captureState = .idle
+                self.showBanner("Macro capture failed: \(error.localizedDescription)")
+            }
+            return
+        }
+
+        guard let data = photo.fileDataRepresentation(),
+              let image = UIImage(data: data) else {
+            DispatchQueue.main.async {
+                self.captureState = .idle
+                self.showBanner("Could not process macro photo.")
+            }
+            return
+        }
+
+        DispatchQueue.main.async {
+            self.captureState = .idle
+            self.lastCapturedImage = image
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            self.saveToPhotos(image, message: "Saved Macro photo to Photos")
         }
     }
 }
